@@ -1,0 +1,50 @@
+name: Build APK
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Unzip project
+        run: unzip -o -q termbash-proot.zip -d project
+
+      - name: Build bash for Android
+        working-directory: project
+        continue-on-error: true
+        run: bash scripts/build-bash.sh
+
+      - name: Download Alpine 3.21.9 and busybox
+        working-directory: project
+        run: |
+          BASE=https://dl-cdn.alpinelinux.org/alpine/v3.21
+          FILE=alpine-minirootfs-3.21.9-aarch64.tar.gz
+          curl -fsSLO "$BASE/releases/aarch64/$FILE"
+          curl -fsSLO "$BASE/releases/aarch64/$FILE.sha256"
+          sha256sum -c "$FILE.sha256"
+          mkdir -p app/src/main/assets app/src/main/jniLibs/arm64-v8a
+          # .gz naam rakha to Android build file ko unzip kar deta hai
+          mv "$FILE" app/src/main/assets/alpine.rootfs
+
+          VER=$(curl -fsSL "$BASE/main/aarch64/APKINDEX.tar.gz" | tar -xzO APKINDEX \
+            | awk -F: '$1=="P"{p=$2} $1=="V" && p=="busybox-static"{print $2}')
+          curl -fsSL -o busybox.apk "$BASE/main/aarch64/busybox-static-$VER.apk"
+          mkdir bb && tar -xzf busybox.apk -C bb
+          cp bb/bin/busybox.static app/src/main/jniLibs/arm64-v8a/libbusybox.so
+
+      - name: Build
+        working-directory: project
+        run: |
+          keytool -genkeypair -keystore debug.keystore -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+          chmod +x gradlew
+          ./gradlew assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: termbash-apk
+          path: project/app/build/outputs/apk/debug/*.apk
